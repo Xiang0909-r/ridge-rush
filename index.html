@@ -780,14 +780,14 @@ function panel(title,body,buttons){
 function closePanel(){$('dialog').hidden=true;document.activeElement.blur()}
 $('help').onclick=()=>panel('操作說明',[
  ['油門 ／ 煞車','W S　或　↑ ↓'],['左右壓車','A D　或　← →'],['後仰 ／ 前傾','空白鍵 ／ Shift'],['切換視角 ／ 暫停','C ／ P']
-].map(([l,r])=>'<div class="row">'+l+'<kbd>'+r+'</kbd></div>').join('')+'<p>入彎前先減速，輕按左右壓車。放開後車身會回正，保留當前行進方向。濕地重煞過彎容易側滑。<br>加速後按住後仰翹起前輪。一般跳躍會很快落地。要做後空翻，請高速接近跳台，在離台前約 4 公尺開始後仰，翻到約 300° 時放開，前傾可以修正角度。<br>手機可同時按住多個按鈕，橫向遊玩視野更廣。</p>',[['知道了',closePanel]])
+].map(([l,r])=>'<div class="row">'+l+'<kbd>'+r+'</kbd></div>').join('')+'<p>入彎前先減速，輕按左右壓車。放開後車身會回正，保留當前行進方向。擦撞護欄或起跑門會減速，轉開後可以繼續騎。濕地重煞過彎仍可能側滑摔車。<br>加速後按住後仰翹起前輪。一般跳躍會很快落地。要做後空翻，請高速接近跳台，在離台前約 4 公尺開始後仰，翻到約 300° 時放開，前傾可以修正角度。<br>手機可同時按住多個按鈕，橫向遊玩視野更廣。</p>',[['知道了',closePanel]])
 function home(){
  helmetPivot.rotation.set(0,0,0);elbows.rotation.x=0;mode='menu';clearKeys();closePanel();ui();refresh(0);contact(0,0)
  bike.p.visible=pilot.visible=bikeShade.visible=true;bike.wheels[0].position.y=.341;bike.wheels[1].position.y=.361;bike.p.rotation.set(-.11,0,0);lamp.forEach(m=>m.color.setHex(0xff321b))
 }
 function start(){
  audioStart();clearKeys();closePanel()
- state={s:0,v:0,x:0,worldX:0,course:0,heading:0,leanVel:0,slip:0,yawRate:0,skid:0,load:0,spring:0,springV:0,scuff:0,pitchKick:0,lean:0,wheel:0,air:false,y:0,vy:0,rot:0,spin:0,count:3,travel:0,go:0,crash:0,hit:0}
+ state={s:0,v:0,x:0,worldX:0,course:0,heading:0,leanVel:0,slip:0,yawRate:0,skid:0,load:0,spring:0,springV:0,scuff:0,pitchKick:0,wallTime:0,wallYaw:0,wallKick:0,lean:0,wheel:0,air:false,y:0,vy:0,rot:0,spin:0,count:3,travel:0,go:0,crash:0,hit:0}
  mode='count';third=false;bikeShade.position.x=0;last=performance.now();ui();refresh(0)
 }
 function pause(){
@@ -819,21 +819,59 @@ function gripAt(x,s){
  let wet=smooth((noiseAt(x,s,.132)*.67+noiseAt(x,s,.59)*.135+.0975+.14*(1-smooth((rut-.06)/.25))+.049*sin(s*1.83)-.504)*10)
  return 1.05-.27*wet-.29*smooth((abs(x)-3.16)/.96)
 }
+// Resolve the velocity relative to the boundary, leaving the rider in control.
 function collision(q,dt){
- let side=Math.sign(q.x),vx=q.v*sin(q.course),vz=q.v*cos(q.course)
- let across=side*(vx-vz*(bend(q.s+.5)-bend(q.s-.5)))
- let front=Math.max(0,side*(.7*sin(q.heading)-bend(q.s+.7*cos(q.heading))+bend(q.s)))
- const edge=abs(q.x)+front
- if(abs(q.s-14)<.55&&abs(abs(q.worldX)-3.66)<.56)return crash('碰到起跑門立柱。進門前留一點側向空間。','post',side,abs(vz))
- if(edge>3.94&&(!q.air||q.y-ground(q.s)<.84)){
-  // The tape yields. Only a large lateral impulse or sustained loss of grip causes a fall.
-  let post=Math.abs(q.s-Math.round(q.s/3)*3)<.18
-  if(post&&edge>4.01&&across>3.65)return crash('側面撞上護樁。入彎前先煞車，再平順壓車。','post',side,across)
-  q.v*=Math.exp(-dt*(.3+.74*max(0,edge-3.94)))
-  q.scuff=max(q.scuff,.46)
-  if(edge>4.34&&q.v>4.6||abs(q.x)>4.69)return crash('衝出警戒帶，輪胎在路肩失去抓地力。','edge',side,across)
+ q.wallTime=max(0,q.wallTime-dt)
+ q.wallYaw*=Math.exp(-dt*15)
+ q.wallKick*=Math.exp(-dt*9)
+ const side=Math.sign(q.x),a=abs(q.x)
+ if(a<2.05)return
+ const gateDist=abs(q.s-14)
+ const gate=gateDist<2.18
+ const taper=gate?smooth((2.18-gateDist)/1.28):0
+ const wall=3.76-.92*taper
+ const tangent=Math.atan(bend(q.s+.5)-bend(q.s-.5))
+ const incidence=side*sin(q.course-tangent)
+ const into=max(0,incidence*q.v)
+ const reach=max(0,.69*side*sin(q.heading-tangent)-.24)
+ const overlap=a+reach-wall
+ if(overlap<0)return
+ // Use only the approaching component for deflection. Sliding away must remain possible.
+ const hardGate=gate&&q.s<14&&a>2.88&&q.v>1
+ const post=!gate&&abs(q.s-3*Math.round(q.s/3))<.35
+ const normalSpeed=hardGate?max(into,q.v*.8):into
+ const strength=clamp(normalSpeed/11)
+ const first=q.wallTime<=0
+ const touch=first&&normalSpeed>.45
+ const push=touch?.035+.095*strength:0
+ q.x=side*(a-overlap-push)
+ q.worldX=bend(q.s)+q.x
+ if(incidence>0||hardGate&&incidence>-.12){
+  let recoil=min(.27,normalSpeed*.027+(touch?.031:0))*(post?1.15:1)
+  const before=q.heading
+  q.course=clamp(tangent-side*recoil,-1.24,1.24)
+  q.slip*=.15
+  q.heading=q.course+q.slip
+  q.wallYaw=clamp(q.wallYaw+before-q.heading,-.63,.63)
+  if(side*q.yawRate>0)q.yawRate*=.08
+  if(side*q.leanVel>0)q.leanVel*=.12
+  if(side*q.lean>0)q.lean*=.55
  }
- if(abs(q.x)>5.2)return crash('跳出台面範圍，起跳前先對準落點。','edge',side,across)
+ if(touch){
+  const loss=hardGate?.62:clamp(.055+strength*(post?.59:.47),.055,.68)
+  q.v*=1-loss
+  q.wallKick=-side*(.022+.052*strength)
+  q.scuff=max(q.scuff,.42+.58*strength)
+  q.hit=max(q.hit,strength)
+  q.springV-=.62*strength
+  q.pitchKick-=.046*strength
+  q.wheel*=1-.55*strength
+  impactSound(.16+.54*strength)
+ }
+ // Friction under sustained contact. No repeated impact impulse or skid penalty.
+ q.v*=Math.exp(-dt*(.55+1.15*strength))
+ q.skid=0
+ q.wallTime=.39
 }
 function step(dt){
  let q=state
@@ -865,14 +903,15 @@ function step(dt){
   q.heading=q.course+q.slip
   let atLimit=speed>10&&abs(desired)>grip*1.48&&abs(q.lean)>.89
   q.skid=clamp(q.skid+dt*(atLimit?1:-1.7))
-  if(q.skid>.68)return crash('輪胎側滑。濕地過彎時放鬆煞車，減少壓車角度。','slide',Math.sign(q.lean),speed*.28)
+  if(q.wallTime>0||abs(q.x)>3.26)q.skid=0
  }else{
   q.heading=lerp(q.heading,q.course+turn*.19,1-Math.exp(-dt*3))
   q.yawRate*=Math.exp(-dt*5)
  }
  let ds=dt*q.v
  q.worldX+=ds*sin(q.course);q.s+=ds*cos(q.course);q.travel+=ds;q.x=q.worldX-bend(q.s)
- collision(q,dt);if(mode!=='race')return
+ collision(q,dt)
+ if(q.skid>.68)return crash('輪胎側滑。濕地過彎時放鬆煞車，減少壓車角度。','slide',Math.sign(q.lean),speed*.28)
  if(!q.air){
   let target=pitch>0&&!brake?clamp((q.v-1.4)/5)*(.29+.43*gas):0
   q.wheel=lerp(q.wheel,target,1-Math.exp(-dt*(brake||pitch<0?10:4)))
@@ -909,7 +948,7 @@ function step(dt){
    const lead=gapF<gapR?1:-1,along=cos(q.course),slopeAtWheel=slope(q.s+lead*lever*along)
    let closure=max(0,q.v*along*Math.tan(slopeAtWheel)-q.vy-(lead*lever+.44*sin(angle))*q.spin)
    let err=wrap(angle-grade)
-   if(abs(err)>(lead>0?.67:.88)||abs(q.lean)>.93||closure>16)
+   if(abs(err)>(lead>0?.67:.88)||(q.wallTime<=0&&abs(q.lean)>.93)||closure>16)
     return crash(lead>0?'前輪落地過重。起跳後提早調整車頭。':'車身落地失衡。讓輪胎順著坡面接地。','landing',Math.sign(q.lean||q.slip||q.spin||1),closure)
    q.air=false;q.hit=clamp(closure/8,.18,1);q.slip=clamp(q.heading-q.course,-.15,.15)
    q.wheel=max(0,err)*.71;q.pitchKick=min(0,err)*.6;q.rot=0;q.spin=0
@@ -933,9 +972,9 @@ function fallStart(q,kind,side,force){
  q.fallHeading=q.course;q.distance=floor(q.s);q.pieces=[]
  q.fallOrigin=q.s
  for(let person of [false,true]){
-  let speed=q.v*(kind==='post'?.41:kind==='edge'?.59:.82)*(person?1.074:1)
+  let speed=q.v*.82*(person?1.074:1)
   let c=person?1.14:.54
-  q.pieces.push({person,c,s:q.s,x:q.worldX,y:h+c,vx:speed*sin(q.course)+dir*(person?-1.25:.56),vs:speed*cos(q.course),vy:max(-4,q.air?q.vy:0)+hit*(person?2:.75),yaw:q.heading,omega:dir*(person?1.1:-1.9)*(.7+hit),roll:-q.lean*.76,spin:-dir*(person?-3.7:4.2),pitch:q.air?wrap(q.rot):slope(q.s)+q.wheel,flip:kind==='landing'?clamp(q.spin-2.1,-6,5):kind==='post'?-3:-.57,settled:false})
+  q.pieces.push({person,c,s:q.s,x:q.worldX,y:h+c,vx:speed*sin(q.course)+dir*(person?-1.25:.56),vs:speed*cos(q.course),vy:max(-4,q.air?q.vy:0)+hit*(person?2:.75),yaw:q.heading,omega:dir*(person?1.1:-1.9)*(.7+hit),roll:-q.lean*.76,spin:-dir*(person?-3.7:4.2),pitch:q.air?wrap(q.rot):slope(q.s)+q.wheel,flip:kind==='landing'?clamp(q.spin-2.1,-6,5):-.57,settled:false})
  }
  impactSound(.98)
 }
@@ -1047,7 +1086,7 @@ function raceCam(t){
   cam.fov=(portrait?79:65)+v*.37;cam.position.set(worldX+.38*sin(roll),h+1.615+bob-.31*(1-cos(roll))+(q.air?-.31*(1-cos(q.rot)):.59*sin(q.wheel)),-s)
   let gaze=q.air?-.109+q.rot-.72*sin(q.rot)+.13*clamp(q.vy/max(9,v),-.45,.2):roadTilt+.34*q.wheel+.21*q.pitchKick-.032*q.load
   if(!q.air&&jump(s)>-5&&jump(s)<0)gaze=lerp(gaze,-.109+.34*q.wheel,smooth((jump(s)+5)/5))
-  cam.rotation.set(gaze-(portrait?.171:.043),-heading,-roll*.55,'YXZ')
+  cam.rotation.set(gaze-(portrait?.171:.043),-(heading+q.wallYaw),-roll*.55+q.wallKick,'YXZ')
   eyes.position.set(0,1.518+bob*.21,.082)
   eyes.rotation.set(-.328+(q.air?-.035*sin(q.rot):-q.wheel*.132)+q.load*.021,0,roll*.18,'YXZ')
   rig.rotation.y=-q.lean*.053
@@ -1061,11 +1100,11 @@ function raceCam(t){
   cam.lookAt(sx,(a.y+p.y)*.5+.31,-sz);cam.rotateZ(.045*sin(q.crash*29)*Math.exp(-q.crash*4))
  }else{
   cam.fov=portrait?79:62
-  let d=portrait?4.5:3.84,sy=sin(q.course),cy=cos(q.course)
+  let d=portrait?4.5:3.84,sy=sin(q.course+q.wallYaw),cy=cos(q.course+q.wallYaw)
   while(d>1.86&&abs(worldX-d*sy-bend(s-d*cy))>3.88)d-=.16
   let prev=s-d*cy,y0=max(ground(prev)+1.52,h+2.51)
   cam.position.set(worldX-d*sy,y0,-prev)
-  cam.lookAt(worldX+2.4*sy,h+.98,-s-2.4*cy);cam.rotateZ(-roll*.135)
+  cam.lookAt(worldX+2.4*sy,h+.98,-s-2.4*cy);cam.rotateZ(-roll*.135+q.wallKick*.55)
  }
 
  cam.updateProjectionMatrix()
