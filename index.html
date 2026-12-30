@@ -244,10 +244,18 @@ gl_FragColor=vec4(pow(max(vec3(.0),col),vec3(2.2)),1.);}
 `})
 const bend=s=>{let t=max(0,s-18);return (sin(t*.041)*5+sin(t*.073)*2.4+sin(t*.016)*9)*smooth(t/52)}
 const jump=s=>((s+46)%96+96)%96-12
-function ground(s){
- let j=jump(s),h=j>=-9&&j<0?1.62*(1+j/9)**2:j>=0&&j<=4?1.62*(1-smooth(j/4)):0
- return -.11*s+h+smooth((s-8)/14)*(.84*sin(s*.097)+.4*sin(s*.18)+.17*sin(s*.31))
+// Grade continues through the lip and landing zone; the surrounding trail undulates.
+function mountainWave(s){
+ return smooth((s-8)/14)*(.84*sin(s*.097)+.4*sin(s*.18)+.17*sin(s*.31))
 }
+const lipHeight=.74,lipLength=11
+function ground(s){
+ let j=jump(s);if(j>52)j-=96
+ let ramp=j>=-lipLength&&j<0?lipHeight*(1+j/lipLength)**2:j>=0&&j<=5?lipHeight*(1-smooth(j/5)):0
+ let w=smooth((j+32)/22)*(1-smooth((j-25)/23))
+ return -.11*s+ramp+lerp(mountainWave(s),mountainWave(s-j+6),w)
+}
+
 function land(x,s){
  let a=abs(x),hill=max(0,a-3.46),wav=sin(x*1.8+s*.53)+sin(x*4-s*.77)*.44
  return ground(s)+.016*wav+.012*cos(x*8+s*.7)+hill*(.36+.21*sin(s*.17+x*.25)+.12*sin(s*.4))+.16*wav*smooth(hill/1.6)
@@ -772,7 +780,7 @@ function panel(title,body,buttons){
 function closePanel(){$('dialog').hidden=true;document.activeElement.blur()}
 $('help').onclick=()=>panel('操作說明',[
  ['油門 ／ 煞車','W S　或　↑ ↓'],['左右壓車','A D　或　← →'],['後仰 ／ 前傾','空白鍵 ／ Shift'],['切換視角 ／ 暫停','C ／ P']
-].map(([l,r])=>'<div class="row">'+l+'<kbd>'+r+'</kbd></div>').join('')+'<p>入彎前先減速，輕按左右壓車。放開後車身會回正，保留當前行進方向。濕地重煞過彎容易側滑。<br>加速後按住後仰翹起前輪。高速衝上跳台，離地時持續後仰可後空翻。轉滿一圈前鬆開，輕點前傾讓雙輪順著坡面落地。<br>手機可同時按住多個按鈕，橫向遊玩視野更廣。</p>',[['知道了',closePanel]])
+].map(([l,r])=>'<div class="row">'+l+'<kbd>'+r+'</kbd></div>').join('')+'<p>入彎前先減速，輕按左右壓車。放開後車身會回正，保留當前行進方向。濕地重煞過彎容易側滑。<br>加速後按住後仰翹起前輪。一般跳躍會很快落地。要做後空翻，請高速接近跳台，在離台前約 4 公尺開始後仰，翻到約 300° 時放開，前傾可以修正角度。<br>手機可同時按住多個按鈕，橫向遊玩視野更廣。</p>',[['知道了',closePanel]])
 function home(){
  helmetPivot.rotation.set(0,0,0);elbows.rotation.x=0;mode='menu';clearKeys();closePanel();ui();refresh(0);contact(0,0)
  bike.p.visible=pilot.visible=bikeShade.visible=true;bike.wheels[0].position.y=.341;bike.wheels[1].position.y=.361;bike.p.rotation.set(-.11,0,0);lamp.forEach(m=>m.color.setHex(0xff321b))
@@ -868,25 +876,38 @@ function step(dt){
  if(!q.air){
   let target=pitch>0&&!brake?clamp((q.v-1.4)/5)*(.29+.43*gas):0
   q.wheel=lerp(q.wheel,target,1-Math.exp(-dt*(brake||pitch<0?10:4)))
-  if(jump(s)<0&&jump(q.s)>=0&&q.v>5.2){
-   let upSlope=(ground(q.s-.05)-ground(q.s-1.5))/1.45
-   q.air=true;q.y=surface(q.x,q.s)+.03+q.wheel*.56
-   q.vy=q.v*cos(q.course)*clamp(.53*upSlope,-.05,.176)+.46
-   q.rot=clamp(upSlope,-.12,.32)+q.wheel;q.spin=pitch*1.35-.12;q.wheel=0;q.age=0
+  if(jump(s)<0&&jump(q.s)>=0&&q.v*cos(q.course)>12.5){
+   const forward=q.v*cos(q.course)
+   // Rear contact carries the pre-load. Resolve the launch tangent relative to the downhill.
+   const rise=2*lipHeight/lipLength
+   let base=-.11,pre=clamp(q.wheel/.6)*max(0,pitch)
+   let takeoff=base+rise*(.80+.32*pre)
+   q.air=true
+   q.y=surface(q.x,q.s)+.711*sin(q.wheel)+.012
+   q.vy=forward*takeoff
+   q.rot=Math.atan((base+rise)*cos(q.course))+q.wheel
+   q.spin=pitch*(1.2+1.2*pre)-.21;q.wheel=0;q.age=0
   }
  }
  if(q.air){
-  q.age+=dt;q.vy-=G*dt;q.y+=q.vy*dt
-  // Applied pitch torque and engine braking change angular momentum.
-  let torque=21.5*pitch-(pitch?2.9:7.6)*q.spin-.98
-  q.spin=clamp(q.spin+torque*dt,-6.8,6.8)
+  q.age+=dt;q.y+=dt*(q.vy-.5*G*dt);q.vy-=G*dt
+  // Added torque only when the rider actively leans. Coasting keeps a small nose-down bias.
+  let torque=44*pitch-(pitch?4.3:9.6)*q.spin-1.94
+  q.spin=clamp(q.spin+torque*dt,-9.65,9.65)
   q.rot+=q.spin*dt
   let angle=wrap(q.rot),lever=.711*cos(angle)
-  let gapF=q.y+.711*sin(angle)-patch(q,1,q.heading,lever)
-  let gapR=q.y-.711*sin(angle)-patch(q,-1,q.heading,lever)
-  if(q.age>.12&&min(gapF,gapR)<=0&&q.vy<0){
+  let lift=.44*(1-cos(angle))
+  let gapF=q.y+lift+.711*sin(angle)-patch(q,1,q.heading,lever)
+  let gapR=q.y+lift-.711*sin(angle)-patch(q,-1,q.heading,lever)
+  // If the rider is still inverted, the helmet can meet the slope before the wheels.
+  if(cos(angle)<-.25){
+   const reach=.18*cos(angle)-.90*sin(angle)
+   let gapHead=q.y+.79+.90*cos(angle)+.18*sin(angle)-.181-patch(q,1,q.heading,reach)
+   if(gapHead<0)return crash('翻轉角度不足，落地前沒能回正。','landing',Math.sign(q.spin||1),abs(q.vy))
+  }
+  if(q.age>.075&&min(gapF,gapR)<=0&&q.vy<0){
    const lead=gapF<gapR?1:-1,along=cos(q.course),slopeAtWheel=slope(q.s+lead*lever*along)
-   let closure=max(0,q.v*along*Math.tan(slopeAtWheel)-q.vy-lead*lever*q.spin)
+   let closure=max(0,q.v*along*Math.tan(slopeAtWheel)-q.vy-(lead*lever+.44*sin(angle))*q.spin)
    let err=wrap(angle-grade)
    if(abs(err)>(lead>0?.67:.88)||abs(q.lean)>.93||closure>16)
     return crash(lead>0?'前輪落地過重。起跳後提早調整車頭。':'車身落地失衡。讓輪胎順著坡面接地。','landing',Math.sign(q.lean||q.slip||q.spin||1),closure)
@@ -1005,7 +1026,7 @@ function raceCam(t){
    contact(q.pieces[0].x-bend(q.pieces[0].s),q.pieces[0].s,q.pieces[0].yaw)
    let r=q.pieces[1];drop(bikeShade,r.x-bend(r.s),r.s,.73,.82)
   }else{
-   let r=wrap(pitch),lift=q.air?.74*(1-cos(r))+.12*abs(sin(r)):.711*(sin(pitch)-sin(tilt))
+   let r=wrap(pitch),lift=q.air?.79*(1-cos(r)):.711*(sin(pitch)-sin(tilt))
    b.position.set(worldX,h+lift+q.spring+.003,-s)
    b.rotation.set(pitch,-heading,-roll,'YXZ')
    pilot.position.copy(b.position);pilot.quaternion.copy(b.quaternion)
@@ -1023,8 +1044,9 @@ function raceCam(t){
  let bob=(.005*sin(12*t)+.004*sin(q.travel*3.7))*clamp(v/5)+q.spring+.022*q.scuff*sin(48*t)
  let roadTilt=Math.atan((ground(s+5)-ground(s-1))/6)
  if(fp){
-  cam.fov=(portrait?79:65)+v*.37;cam.position.set(worldX+.38*sin(roll),h+1.615+bob-.31*(1-cos(roll)),-s)
-  let gaze=q.air?clamp((q.vy/max(8,v))*.34,-.28,.19)+q.rot-.44*sin(q.rot)-.071:roadTilt+.34*q.wheel+.21*q.pitchKick-.032*q.load
+  cam.fov=(portrait?79:65)+v*.37;cam.position.set(worldX+.38*sin(roll),h+1.615+bob-.31*(1-cos(roll))+(q.air?-.31*(1-cos(q.rot)):.59*sin(q.wheel)),-s)
+  let gaze=q.air?-.109+q.rot-.72*sin(q.rot)+.13*clamp(q.vy/max(9,v),-.45,.2):roadTilt+.34*q.wheel+.21*q.pitchKick-.032*q.load
+  if(!q.air&&jump(s)>-5&&jump(s)<0)gaze=lerp(gaze,-.109+.34*q.wheel,smooth((jump(s)+5)/5))
   cam.rotation.set(gaze-(portrait?.171:.043),-heading,-roll*.55,'YXZ')
   eyes.position.set(0,1.518+bob*.21,.082)
   eyes.rotation.set(-.328+(q.air?-.035*sin(q.rot):-q.wheel*.132)+q.load*.021,0,roll*.18,'YXZ')
